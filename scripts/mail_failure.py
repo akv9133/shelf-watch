@@ -6,8 +6,10 @@ codes; the detail lives in $RUNNER_TEMP/out.log (written by quiet.sh) and goes
 out here by mail. Exits 1 when the mail cannot be sent, so the job stays red
 and a lost alert is at least visible in the run list.
 
-Env: RESEND_API_KEY, ALERT_EMAIL, EMAIL_FROM, STEPS_JSON (toJSON(steps)), and
-the GITHUB_* values every runner sets.
+Env: RESEND_API_KEY, ALERT_EMAIL, EMAIL_FROM, SITE_NAME, STEPS_JSON (toJSON(steps)),
+and the GITHUB_* values every runner sets. SITE_NAME is a repo secret, so this public
+repo never names the site: the inbox shows it as the sender ("<site> alerts") and at
+the start of the subject ("[<site>] ..."), asked for on 2026-12-20.
 """
 from __future__ import annotations
 
@@ -21,6 +23,16 @@ import urllib.error
 import urllib.request
 
 TAIL = 120
+
+
+def site() -> str:
+    return os.environ.get("SITE_NAME", "").strip() or "shelf-watch"
+
+
+def sender(from_env: str) -> str:
+    """EMAIL_FROM's address with "<site> alerts" as the display name."""
+    addr = from_env.rsplit("<", 1)[1].rstrip("> ") if "<" in from_env else from_env.strip()
+    return f"{site()} alerts <{addr}>"
 
 
 def body() -> tuple[str, str]:
@@ -53,8 +65,8 @@ def body() -> tuple[str, str]:
     if wf_file:
         cmds.append(f"gh workflow run {wf_file} --repo {repo}")
     at = f" at {failed}" if failed else ""
-    subject = f"[shelf-watch] {wf} failed{at}"
-    page = ('<p style="font-size:16px;margin:0 0 12px"><b>This alert is from the shelf-watch CI.</b></p>'
+    subject = f"[{site()}] {wf} failed{at}"
+    page = (f'<p style="font-size:16px;margin:0 0 12px"><b>This alert is for {esc(site())}.</b></p>'
             f"<p><b>{esc(wf)}</b> failed{esc(at)}. <a href=\"{esc(url)}\">Open the run</a></p>"
             f"{fix}"
             f"<h3>Rerun</h3><pre>{esc(chr(10).join(cmds))}</pre>"
@@ -70,11 +82,11 @@ def main() -> int:
         print(f"::error::cannot mail the failure: secret(s) {' '.join(missing)} empty; "
               f"set with gh secret set NAME --repo {os.environ.get('GITHUB_REPOSITORY', '<repo>')}")
         return 1
-    key, to, sender = (os.environ[k] for k in ("RESEND_API_KEY", "ALERT_EMAIL", "EMAIL_FROM"))
+    key, to, from_addr = (os.environ[k] for k in ("RESEND_API_KEY", "ALERT_EMAIL", "EMAIL_FROM"))
     subject, page = body()
     req = urllib.request.Request(
         "https://api.resend.com/emails",
-        data=json.dumps({"from": sender, "to": [to], "subject": subject, "html": page}).encode(),
+        data=json.dumps({"from": sender(from_addr), "to": [to], "subject": subject, "html": page}).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  # Resend's edge rejects urllib's default User-Agent with a 403.
                  "User-Agent": "ci-mail/1.0"},
